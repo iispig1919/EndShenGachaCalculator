@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+.venv/
+env/
+.env
+*.egg-info/
+.eggs/
+dist/
+build/
+
+# IDE / 编辑器
+.cursor/
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# 脚本生成的图片（可重新运行脚本生成）
+my_result*.png
+simulation_result_*.png
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# Streamlit
+.streamlit/secrets.toml

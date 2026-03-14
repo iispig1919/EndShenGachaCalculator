@@ -1,0 +1,27 @@
+{
+  "banner_name": "河流的女儿",
+  "up_6star": [
+    {
+      "name": "汤汤",
+      "avatar": "data/avatars/03077cec46324b3bb6e2691deaf25451.png"
+    }
+  ],
+  "pool_6star": [
+    {
+      "name": "伊冯",
+      "avatar": "data/avatars/f2834d3958e34532bdb470dcd8dc8b79.png"
+    }
+  ],
+  "pool_5star": [
+    {
+      "name": "陈千语",
+      "avatar": "data/avatars/83b2f1859ed849a6a8211fcfd7685a66.png"
+    }
+  ],
+  "pool_4star": [
+    {
+      "name": "安塔尔",
+      "avatar": "data/avatars/df5ac84ef6c342c98081c235b48a79c9.png"
+    }
+  ]
+}
