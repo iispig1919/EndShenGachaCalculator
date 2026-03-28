@@ -325,17 +325,16 @@ if 'stats' in st.session_state:
         ax3.set_ylim(-0.8, n_pos - 0.2)
         ax3.grid(True, axis='x', linestyle='--', alpha=0.4)
 
-        # X 轴刻度：根据卡池动态设置
+        # X 轴刻度：按实际数据范围均匀分 8 格
+        _x_max  = max_pull + 55
+        _step   = max(1, round(_x_max / 8 / 10) * 10)  # 取整到10的倍数
+        _ticks  = list(range(0, _x_max + _step, _step))
+        ax3.set_xticks(_ticks)
+
         if spark > 0:
-            ticks = sorted(set([0, spark // 4, spark // 2, spark * 3 // 4, spark]))
-            ax3.set_xticks(ticks)
             ax3.axvline(spark, color='tomato', linestyle=':', linewidth=1.2, alpha=0.7,
                         label=f'大保底 ({spark}抽)')
             ax3.legend(fontsize=9)
-        else:
-            ax3.set_xticks(
-                list(range(0, cfg['hard_pity'] * 2 + 1, cfg['hard_pity'] // 2))
-            )
 
         plt.tight_layout()
         st.pyplot(fig3)

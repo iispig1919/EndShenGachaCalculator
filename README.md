@@ -47,10 +47,28 @@ python3 simulate_with_plot.py [已垫抽数]
 
 *注：为了确保在所有环境下图表文字都能正常显示，图表中的标签使用英文，但终端输出仍为中文。*
 
-### 依赖库
+### 3. Web 应用 (Streamlit)
 
-如果需要生成图表，请确保安装了 `matplotlib`：
+运行抽卡模拟与可视化的 Web 界面。
+
+**推荐：使用项目内虚拟环境**（macOS Homebrew Python 默认不允许全局 `pip install`，否则会报 `No module named streamlit` 或 `externally-managed-environment`）：
 
 ```bash
-python3 -m pip install matplotlib
+cd /path/to/GambleCalculator
+python3 -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+python -m streamlit run app.py
 ```
+
+启动后在浏览器打开 **http://localhost:8501**。
+
+### 依赖库
+
+安装全部依赖（建议在激活 `.venv` 后执行）：
+
+```bash
+pip install -r requirements.txt
+```
+
+或仅安装图表/脚本所需：`numpy`、`matplotlib`、`pandas`；Web 应用还需 `streamlit`。
