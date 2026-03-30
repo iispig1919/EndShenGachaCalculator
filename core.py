@@ -2,6 +2,10 @@
 抽卡模拟核心模块
 包含卡池配置、通用模拟函数和批量统计函数。
 """
+import os
+from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
+
 import numpy as np
 
 # ── 卡池配置表 ─────────────────────────────────────────────
@@ -192,13 +196,15 @@ def simulate_copies(
     b_count       = cfg['bonus_count']
     spook_rate    = cfg['limited_spook_rate']
 
-    pity_counter  = initial_pity
-    banner_pulls  = 0       # 本次会话总抽数
-    copy_pulls    = 0       # 当前副本内抽数（用于 spark 计数）
-    total_stars   = 0
-    copies_got    = 0
-    fate_counter  = initial_fate
-    spark_used    = False
+    pity_counter     = initial_pity
+    banner_pulls     = 0       # 本次会话总抽数
+    copy_pulls       = initial_pity  # 当前副本内抽数（用于 spark 计数，继承初始垫抽）
+    total_stars      = 0
+    copies_got       = 0
+    fate_counter     = initial_fate
+    spark_used       = False
+    spark_fires      = 0       # 本次会话 spark 触发次数
+    bonus_triggered  = False   # bonus_trigger 每次 banner 只生效一次
     copy_timeline: list[int] = []
     star_timeline: list[int] = []   # 所有出金（含歪）的时机，用于单抽模式的统计
     next_bonus    = b_copy_intv if b_copy_intv > 0 else 0
@@ -228,6 +234,7 @@ def simulate_copies(
             next_bonus += b_copy_intv
             copies_got += 1
             fate_counter = 0
+            copy_pulls   = 0   # Bug 3 fix: 获得副本时重置 spark 计数器
             copy_timeline.append(banner_pulls)
             if copies_got >= num_copies:
                 break
@@ -239,13 +246,15 @@ def simulate_copies(
             star_timeline.append(banner_pulls)
             pity_counter  = 0
             spark_used    = True
+            spark_fires  += 1
             _record_copy()
             if copies_got >= num_copies:
                 break
             continue
 
-        # ── 第 b_trigger 抽赠额外连抽（终末地第30抽赠10连）──────────────
-        if b_trigger > 0 and copy_pulls == b_trigger:
+        # ── 第 b_trigger 抽赠额外连抽（终末地第30抽赠10连，每次 banner 仅触发一次）──
+        if b_trigger > 0 and copy_pulls == b_trigger and not bonus_triggered:
+            bonus_triggered = True
             for _ in range(b_count):
                 if pool.rand() < base_prob:
                     total_stars += 1
@@ -286,7 +295,7 @@ def simulate_copies(
                 if spook_rate > 0 and pool.rand() < spook_rate:
                     pass
 
-    return banner_pulls, total_stars, copy_timeline, star_timeline
+    return banner_pulls, total_stars, copy_timeline, star_timeline, spark_fires
 
 
 def simulate_one(
@@ -299,10 +308,39 @@ def simulate_one(
     gua_threshold = cfg.get('guarantee_threshold', 1 if cfg['has_guarantee'] else 0)
     initial_fate  = gua_threshold if (cfg['has_guarantee'] and initial_guaranteed) else 0
 
-    total_pulls, total_stars, copy_timeline, star_timeline = simulate_copies(
+    total_pulls, total_stars, copy_timeline, star_timeline, _ = simulate_copies(
         initial_pity, 1, pool, cfg, initial_fate,
     )
     return total_pulls, total_stars, 0, star_timeline
+
+
+def _simulation_worker(args: tuple) -> tuple:
+    """多进程 worker：运行一批模拟并返回聚合结果。必须定义在模块顶层以支持 pickle。"""
+    chunk_size, pool_name, initial_pity, num_copies, initial_fate = args
+    cfg = POOL_CONFIGS[pool_name]
+    rp  = _RandPool(np.random.default_rng())   # 每个进程独立 RNG，互不干扰
+
+    pulls       = np.empty(chunk_size, dtype=np.int32)
+    stars       = np.empty(chunk_size, dtype=np.int32)
+    timing: dict[int, list] = defaultdict(list)
+    spark_fires = 0
+
+    for i in range(chunk_size):
+        p, s, copy_tl, star_tl, sf = simulate_copies(
+            initial_pity, num_copies, rp, cfg, initial_fate,
+        )
+        pulls[i]     = p
+        stars[i]     = s
+        spark_fires += sf
+        timeline = star_tl if num_copies == 1 else copy_tl
+        for idx, t in enumerate(timeline):
+            timing[idx + 1].append(t)
+
+    return pulls, stars, dict(timing), spark_fires
+
+
+# 低于此阈值时进程启动开销大于收益，直接单线程跑
+_MP_THRESHOLD = 20_000
 
 
 def run_simulation(
@@ -336,8 +374,6 @@ def run_simulation(
         timing_stats      {1: {mean,p10,p25,p75,p90}, 2: ...}  各副本到手时机
         max_pull          图表 X 轴上限
     """
-    from collections import defaultdict
-
     cfg = POOL_CONFIGS[pool_name]
 
     # 推导初始失败计数器
@@ -345,28 +381,48 @@ def run_simulation(
         gua_threshold = cfg.get('guarantee_threshold', 1 if cfg['has_guarantee'] else 0)
         initial_fate  = gua_threshold if (cfg['has_guarantee'] and initial_guaranteed) else 0
 
-    rng = np.random.default_rng()
-    rp  = _RandPool(rng)
+    copy_timing: dict[int, list] = defaultdict(list)
+    n_workers = min(os.cpu_count() or 1, 8)
+    use_mp    = num_simulations >= _MP_THRESHOLD and n_workers > 1
 
-    pulls         = np.empty(num_simulations, dtype=np.int32)
-    stars         = np.empty(num_simulations, dtype=np.int32)
-    copy_timing: dict[int, list] = defaultdict(list)  # {副本/出金序号: [各次模拟到手抽数]}
+    if use_mp:
+        base   = num_simulations // n_workers
+        chunks = [base] * n_workers
+        chunks[-1] += num_simulations - base * n_workers   # 余数补到最后一块
+        args_list = [
+            (c, pool_name, initial_pity, num_copies, initial_fate)
+            for c in chunks
+        ]
+        with ProcessPoolExecutor(max_workers=n_workers) as executor:
+            worker_results = list(executor.map(_simulation_worker, args_list))
 
-    for i in range(num_simulations):
-        p, s, copy_tl, star_tl = simulate_copies(initial_pity, num_copies, rp, cfg, initial_fate)
-        pulls[i] = p
-        stars[i] = s
-        # num_copies==1：用 star_timeline（所有出金时机），复现旧版"第N个6★"图表
-        # num_copies>=2：用 copy_timeline（每个UP副本到手时机）
-        timeline = star_tl if num_copies == 1 else copy_tl
-        for idx, t in enumerate(timeline):
-            copy_timing[idx + 1].append(t)
+        pulls             = np.concatenate([r[0] for r in worker_results])
+        stars             = np.concatenate([r[1] for r in worker_results])
+        total_spark_fires = sum(r[3] for r in worker_results)
+        for r in worker_results:
+            for idx, times in r[2].items():
+                copy_timing[idx].extend(times)
+    else:
+        rp    = _RandPool(np.random.default_rng())
+        pulls = np.empty(num_simulations, dtype=np.int32)
+        stars = np.empty(num_simulations, dtype=np.int32)
+        total_spark_fires = 0
+        for i in range(num_simulations):
+            p, s, copy_tl, star_tl, sf = simulate_copies(
+                initial_pity, num_copies, rp, cfg, initial_fate,
+            )
+            pulls[i]      = p
+            stars[i]      = s
+            total_spark_fires += sf
+            timeline = star_tl if num_copies == 1 else copy_tl
+            for idx, t in enumerate(timeline):
+                copy_timing[idx + 1].append(t)
 
     pct_levels  = [10, 25, 50, 75, 90, 95, 99]
     percentiles = {p: int(np.percentile(pulls, p)) for p in pct_levels}
 
     spark       = cfg['spark']
-    spark_count = int(np.sum(pulls == spark)) if spark > 0 and num_copies == 1 else 0
+    spark_count = total_spark_fires if spark > 0 else 0
 
     timing_stats: dict[int, dict] = {}
     for n in sorted(copy_timing.keys()):
